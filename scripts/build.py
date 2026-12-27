@@ -111,7 +111,6 @@ def fmt_mmss(t):
 timing = {"sections": {}}
 offset = 0.0
 all_subs = []
-sub_index = 1
 print("=== TTS ===", flush=True)
 for sec in CONTENT["sections"]:
     sid = sec["id"]
@@ -223,7 +222,7 @@ thumb_out = os.path.join(OUT, "thumbnail.png")
 if thumb_src:
     try:
         from PIL import Image
-        im = Image.open(thumb_src).strip() if False else Image.open(thumb_src).convert("RGB")
+        im = Image.open(thumb_src).convert("RGB")
         if im.size != (1280, 720):
             im = im.resize((1280, 720), Image.LANCZOS)
         im.save(thumb_out)
@@ -244,9 +243,9 @@ for sec in CONTENT["sections"]:
 sources_lines = "\n".join(f"- {s['title']}: {s['url']}" for s in CONTENT["sources"])
 description = (
     CONTENT["description_intro"]
-    + "\n\mܣلفسول:\n" + "\n".join(timestamps)
-    + "\n\nالمشمادر:\n" + sources_lines
-    + "\n\n#خوارزيميات_التوصية #يوتيوب #تيك_توك"
+    + "\n\nالفصول:\n" + "\n".join(timestamps)
+    + "\n\nالمصادر:\n" + sources_lines
+    + "\n\n#خوارزميات_التوصية #يوتيوب #تيك_توك"
 )
 metadata = {
     "title": CONTENT["title"],
