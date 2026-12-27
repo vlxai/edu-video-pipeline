@@ -1,292 +1,181 @@
-import glob
-import json
-import math
-import os
-import re
-import shutil
-import subprocess
-import sys
-import time
+import glob, json, math, os, re, shutil, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
+with open("content/recommendation-algorithms.json", encoding="utf-8") as f:
+    C = json.load(f)
 
-CONTENT_PATH = os.path.join("content", "recommendation-algorithms.json")
-with open(CONTENT_PATH, encoding="utf-8") as f:
-    CONTENT = json.load(f)
-
-OUT = "out"
-AUDIO = os.path.join(OUT, "audio")
-SECTIONS = os.path.join(OUT, "sections")
-os.makedirs(AUDIO, exist_ok=True)
-os.makedirs(SECTIONS, exist_ok=True)
+OUT, AUD, SEC = "out", "out/audio", "out/sections"
+os.makedirs(AUD, exist_ok=True)
+os.makedirs(SEC, exist_ok=True)
 shutil.rmtree("media", ignore_errors=True)
 
-VOICE = "ar-IQ-BasselNeural"
-RATE = "-8%"
-LEAD = 0.55
-TAIL = 0.35
-FPS = 30
-WIDTH, HEIGHT = 1920, 1080
+VOICE, RATE, LEAD, TAIL, FPS, W, H = "ar-IQ-BasselNeural", "-8%", 0.55, 0.35, 30, 1920, 1080
 
 
-def run(cmd, **kwargs):
-    print("+", " ".join(str(c) for c in cmd), flush=True)
-    return subprocess.run(cmd, check=True, **kwargs)
+def run(cmd):
+    print("+", " ".join(str(x) for x in cmd), flush=True)
+    subprocess.run(cmd, check=True)
 
 
-def ffprobe_duration(path):
-    r = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
-        capture_output=True, text=True, check=True,
-    )
+def dur_of(p):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
+                        "default=nw=1:nk=1", p], capture_output=True, text=True, check=True)
     return float(r.stdout.strip())
 
 
-def tts_section(sid, text):
-    mp3 = os.path.join(AUDIO, f"{sid}.mp3")
-    srt = os.path.join(AUDIO, f"{sid}.srt")
-    last_err = None
-    for attempt in range(1, 4):
+def tts(sid, text):
+    mp3, srt = f"{AUD}/{sid}.mp3", f"{AUD}/{sid}.srt"
+    for k in range(3):
         try:
-            if os.path.exists(mp3):
-                os.remove(mp3)
-            if os.path.exists(srt):
-                os.remove(srt)
-            run([
-                "edge-tts", "--voice", VOICE, f"--rate={RATE}",
-                "--text", text,
-                "--write-media", mp3,
-                "--write-subtitles", srt,
-            ])
+            for p in (mp3, srt):
+                if os.path.exists(p):
+                    os.remove(p)
+            run(["edge-tts", "--voice", VOICE, f"--rate={RATE}", "--text", text,
+                 "--write-media", mp3, "--write-subtitles", srt])
             if os.path.exists(mp3) and os.path.getsize(mp3) > 1000:
                 return mp3, srt
-            raise RuntimeError("edge-tts produced no audio")
         except Exception as e:
-            last_err = e
-            print(f"TTS attempt {attempt} failed for {sid}: {e}", flush=True)
-            time.sleep(3 * attempt)
-    raise RuntimeError(f"TTS failed for {sid}: {last_err}")
+            print("tts retry", sid, e, flush=True)
+            time.sleep(3 * (k + 1))
+    raise RuntimeError("tts failed " + sid)
 
 
-def parse_srt(path):
-    with open(path, encoding="utf-8-sig") as f:
-        raw = f.read().strip()
-    blocks = re.split(r"\n\s*\n", raw)
-    items = []
-    for b in blocks:
-        lines = [ln for ln in b.splitlines() if ln.strip() != ""]
-        if len(lines) < 3:
+def srt_items(path):
+    raw = open(path, encoding="utf-8-sig").read().strip()
+    out = []
+    for b in re.split(r"\n\s*\n", raw):
+        ls = [x for x in b.splitlines() if x.strip()]
+        if len(ls) < 3:
             continue
-        m = re.match(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", lines[1])
+        m = re.match(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", ls[1])
         if not m:
             continue
-        h1, m1, s1, ms1, h2, m2, s2, ms2 = [int(x) for x in m.groups()]
-        start = h1 * 3600 + m1 * 60 + s1 + ms1 / 1000.0
-        end = h2 * 3600 + m2 * 60 + s2 + ms2 / 1000.0
-        text = " ".join(lines[2:]).strip()
-        items.append((start, end, text))
-    return items
+        g = [int(x) for x in m.groups()]
+        out.append((g[0]*3600+g[1]*60+g[2]+g[3]/1000, g[4]*3600+g[5]*60+g[6]+g[7]/1000, " ".join(ls[2:]).strip()))
+    return out
 
 
-def fmt_time(t):
-    if t < 0:
-        t = 0
-    ms = int(round(t * 1000))
-    h = ms // 3600000
-    ms %= 3600000
-    m = ms // 60000
-    ms %= 60000
-    s = ms // 1000
-    ms %= 1000
-    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+def ts(x):
+    x = max(0, int(round(x * 1000)))
+    return f"{x//3600000:02d}:{(x%3600000)//60000:02d}:{(x%60000)//1000:02d},{x%1000:03d}"
 
 
-def fmt_mmss(t):
-    t = int(round(t))
-    return f"{t // 60}:{t % 60:02d}"
+def mmss(x):
+    x = int(round(x))
+    return f"{x//60}:{x%60:02d}"
 
 
 # 1) TTS + timing
-timing = {"sections": {}}
-offset = 0.0
-all_subs = []
+T = {"sections": {}}
+off = 0.0
+subs = []
 print("=== TTS ===", flush=True)
-for sec in CONTENT["sections"]:
+for sec in C["sections"]:
     sid = sec["id"]
     text = " ".join(b["narration"] for b in sec["beats"])
-    mp3, srt_path = tts_section(sid, text)
-    dur = ffprobe_duration(mp3)
-    target = math.ceil((LEAD + dur + TAIL) * FPS) / FPS
+    mp3, srt = tts(sid, text)
+    d = dur_of(mp3)
+    target = math.ceil((LEAD + d + TAIL) * FPS) / FPS
     words = [max(1, len(b["narration"].split())) for b in sec["beats"]]
-    total_words = sum(words)
-    beats = []
-    cum = 0
+    tot, cum, beats = sum(words), 0, []
     for w in words:
-        start = LEAD + dur * (cum / total_words)
+        a = LEAD + d * cum / tot
         cum += w
-        end = LEAD + dur * (cum / total_words)
-        beats.append({"start": round(start, 3), "end": round(end, 3)})
-    timing["sections"][sid] = {
-        "audio": mp3,
-        "duration": round(dur, 3),
-        "target": round(target, 4),
-        "offset": round(offset, 4),
-        "beats": beats,
-    }
-    if os.path.exists(srt_path):
-        for s, e, txt in parse_srt(srt_path):
-            all_subs.append((s + LEAD + offset, e + LEAD + offset, txt))
-    offset += target
-    print(f"{sid}: audio={dur:.2f}s target={target:.2f}s words={sum(words)} offset={offset:.2f}s", flush=True)
+        beats.append({"start": round(a, 3), "end": round(LEAD + d * cum / tot, 3)})
+    T["sections"][sid] = {"audio": mp3, "duration": round(d, 3), "target": round(target, 4),
+                          "offset": round(off, 4), "beats": beats}
+    if os.path.exists(srt):
+        subs += [(a + LEAD + off, b + LEAD + off, txt) for a, b, txt in srt_items(srt)]
+    off += target
+    print(f"{sid}: audio={d:.2f} target={target:.2f} words={tot} offset={off:.2f}", flush=True)
+T["total_duration"] = round(off, 3)
+json.dump(T, open("out/timing.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
-timing["total_duration"] = round(offset, 3)
-with open(os.path.join(OUT, "timing.json"), "w", encoding="utf-8") as f:
-    json.dump(timing, f, ensure_ascii=False, indent=2)
-
-# 2) Render Manim scenes
+# 2) Manim scenes
 print("=== MANIM ===", flush=True)
-for i, sec in enumerate(CONTENT["sections"]):
+for i, sec in enumerate(C["sections"]):
     sid = sec["id"]
-    cls = f"S{i}"
-    run([
-        sys.executable, "-m", "manim", "render",
-        "--disable_caching", "-v", "WARNING",
-        "-r", f"{WIDTH},{HEIGHT}", "--fps", str(FPS),
-        "--media_dir", "media", "-o", sid,
-        "scripts/scene.py", cls,
-    ])
-    matches = glob.glob(os.path.join("media", "videos", "**", f"{sid}.mp4"), recursive=True)
-    if not matches:
-        raise RuntimeError(f"Manim output not found for {sid}")
-    src = max(matches, key=os.path.getmtime)
-    scene_dst = os.path.join(SECTIONS, f"{sid}_video.mp4")
-    shutil.copy2(src, scene_dst)
-    print(f"rendered {sid}: {src}", flush=True)
+    run([sys.executable, "-m", "manim", "render", "--disable_caching", "-v", "WARNING",
+         "-r", f"{W},{H}", "--fps", str(FPS), "--media_dir", "media", "-o", sid,
+         "scripts/scene.py", f"S{i}"])
+    files = glob.glob(f"media/videos/**/{sid}.mp4", recursive=True)
+    if not files:
+        raise RuntimeError("no manim output " + sid)
+    shutil.copy2(max(files, key=os.path.getmtime), f"{SEC}/{sid}_video.mp4")
+    print("rendered", sid, flush=True)
 
-# 3) Pad + loudnorm audio, mux each section
+# 3) audio pad + loudnorm, mux per section, concat
 print("=== MUX ===", flush=True)
-section_files = []
-for sec in CONTENT["sections"]:
+parts = []
+for sec in C["sections"]:
     sid = sec["id"]
-    t = timing["sections"][sid]
-    target = t["target"]
-    mp3 = os.path.join(AUDIO, f"{sid}.mp3")
-    padded = os.path.join(AUDIO, f"{sid}_pad.m4a")
-    run([
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", mp3,
-        "-af", f"adelay={int(LEAD * 1000)}:all=1,loudnorm=I=-16:TP=-1.5:LRA=11,apad=whole_dur={target}",
-        "-t", f"{target}", "-ar", "48000", "-ac", "2",
-        "-c:a", "aac", "-b:a", "192k", padded,
-    ])
-    scene_video = os.path.join(SECTIONS, f"{sid}_video.mp4")
-    muxed = os.path.join(SECTIONS, f"{sid}.mp4")
-    run([
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", scene_video, "-i", padded,
-        "-c:v", "copy", "-c:a", "copy", "-shortest", muxed,
-    ])
-    section_files.append(muxed)
+    target = T["sections"][sid]["target"]
+    padded = f"{AUD}/{sid}_pad.m4a"
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", f"{AUD}/{sid}.mp3",
+         "-af", f"adelay={int(LEAD*1000)}:all=1,loudnorm=I=-16:TP=-1.5:LRA=11,apad=whole_dur={target}",
+         "-t", f"{target}", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k", padded])
+    muxed = f"{SEC}/{sid}.mp4"
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", f"{SEC}/{sid}_video.mp4",
+         "-i", padded, "-c:v", "copy", "-c:a", "copy", "-shortest", muxed])
+    parts.append(muxed)
+with open("out/concat.txt", "w") as f:
+    for p in parts:
+        f.write("file '" + os.path.abspath(p) + "'\n")
+final = f"out/{C['slug']}.mp4"
+run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
+     "-i", "out/concat.txt", "-c", "copy", "-movflags", "+faststart", final])
 
-concat_txt = os.path.join(OUT, "concat.txt")
-with open(concat_txt, "w", encoding="utf-8") as f:
-    for p in section_files:
-        f.write(f"file '{os.path.abspath(p)}'\n")
-final_mp4 = os.path.join(OUT, f"{CONTENT['slug']}.mp4")
-run([
-    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-    "-f", "concat", "-safe", "0", "-i", concat_txt,
-    "-c", "copy", "-movflags", "+faststart", final_mp4,
-])
+# 4) subtitles
+with open(f"out/{C['slug']}.srt", "w", encoding="utf-8") as f:
+    for i, (a, b, txt) in enumerate(subs, 1):
+        f.write(f"{i}\n{ts(a)} --> {ts(b)}\n{txt}\n\n")
 
-# 4) Subtitles
-srt_final = os.path.join(OUT, f"{CONTENT['slug']}.srt")
-with open(srt_final, "w", encoding="utf-8") as f:
-    for idx, (s, e, txt) in enumerate(all_subs, start=1):
-        f.write(f"{idx}\n{fmt_time(s)} --> {fmt_time(e)}\n{txt}\n\n")
-
-# 5) Thumbnail
-print("=== THUMBNAIL ===", flush=True)
-run([
-    sys.executable, "-m", "manim", "render", "-s",
-    "--disable_caching", "-v", "WARNING",
-    "-r", "1280,720", "--media_dir", "media",
-    "-o", "thumbnail", "scripts/thumbnail.py", "Thumbnail",
-])
-thumbs = glob.glob(os.path.join("media", "images", "**", "*.png"), recursive=True) + glob.glob(
-    os.path.join("media", "videos", "**", "*.png"), recursive=True
-)
-thumb_src = max(thumbs, key=os.path.getmtime) if thumbs else None
-thumb_out = os.path.join(OUT, "thumbnail.png")
-if thumb_src:
+# 5) thumbnail
+print("=== THUMB ===", flush=True)
+run([sys.executable, "-m", "manim", "render", "-s", "--disable_caching", "-v", "WARNING",
+     "-r", "1280,720", "--media_dir", "media", "-o", "thumbnail", "scripts/thumbnail.py", "Thumbnail"])
+pngs = glob.glob("media/**/*.png", recursive=True)
+if pngs:
     try:
         from PIL import Image
-        im = Image.open(thumb_src).convert("RGB")
+        im = Image.open(max(pngs, key=os.path.getmtime)).convert("RGB")
         if im.size != (1280, 720):
             im = im.resize((1280, 720), Image.LANCZOS)
-        im.save(thumb_out)
-        print("thumbnail from", thumb_src, "size", im.size, flush=True)
+        im.save("out/thumbnail.png")
+        print("thumbnail", im.size, flush=True)
     except Exception as e:
-        print("thumbnail PIL failed:", e, flush=True)
-        shutil.copy2(thumb_src, thumb_out)
-else:
-    print("WARNING: thumbnail not found", flush=True)
+        print("thumb fallback", e, flush=True)
+        shutil.copy2(max(pngs, key=os.path.getmtime), "out/thumbnail.png")
 
-# 6) Metadata / description
-timestamps = []
-for sec in CONTENT["sections"]:
-    sid = sec["id"]
-    start = timing["sections"][sid]["offset"]
-    timestamps.append(f"{fmt_mmss(start)} — {sec['title']}")
-
-sources_lines = "\n".join(f"- {s['title']}: {s['url']}" for s in CONTENT["sources"])
-description = (
-    CONTENT["description_intro"]
-    + "\n\nالفصول:\n" + "\n".join(timestamps)
-    + "\n\nالمصادر:\n" + sources_lines
-    + "\n\n#خوارزميات_التوصية #يوتيوب #تيك_توك"
-)
-metadata = {
-    "title": CONTENT["title"],
-    "description": description,
-    "tags": CONTENT["tags"],
-    "thumbnail": "out/thumbnail.png",
-    "video": final_mp4,
-    "sources": CONTENT["sources"],
-}
-with open(os.path.join(OUT, "metadata.json"), "w", encoding="utf-8") as f:
-    json.dump(metadata, f, ensure_ascii=False, indent=2)
+# 6) metadata
+stamps = [f"{mmss(T['sections'][s['id']]['offset'])} — {s['title']}" for s in C["sections"]]
+src = "\n".join(f"- {s['title']}: {s['url']}" for s in C["sources"])
+desc = (C["description_intro"] + "\n\nالفصول:\n" + "\n".join(stamps)
+        + "\n\nالمصادر:\n" + src + "\n\n#خوارزميات_التوصية #يوتيوب #تيك_توك")
+json.dump({"title": C["title"], "description": desc, "tags": C["tags"],
+           "thumbnail": "out/thumbnail.png", "video": final, "sources": C["sources"]},
+          open("out/metadata.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
 # 7) QA metrics
-print("=== QA METRICS ===", flush=True)
-dur = ffprobe_duration(final_mp4)
-probe = subprocess.run(
-    ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", final_mp4],
-    capture_output=True, text=True, check=True,
-)
-pinfo = json.loads(probe.stdout)
-vstreams = [s for s in pinfo["streams"] if s["codec_type"] == "video"]
-astreams = [s for s in pinfo["streams"] if s["codec_type"] == "audio"]
-vol = subprocess.run(
-    ["ffmpeg", "-hide_banner", "-i", final_mp4, "-af", "volumedetect", "-f", "null", "-"],
-    capture_output=True, text=True,
-)
-mean_v = re.search(r"mean_volume: ([-\d.]+) dB", vol.stderr)
-max_v = re.search(r"max_volume: ([-\d.]+) dB", vol.stderr)
-metrics = {
-    "duration_seconds": round(dur, 2),
-    "duration_minutes": round(dur / 60.0, 2),
-    "within_9_34_min": bool(9 * 60 <= dur <= 34 * 60),
-    "video_streams": [{k: s.get(k) for k in ("codec_name", "width", "height", "r_frame_rate", "duration")} for s in vstreams],
-    "audio_streams": [{k: s.get(k) for k in ("codec_name", "sample_rate", "channels", "duration")} for s in astreams],
-    "mean_volume_db": float(mean_v.group(1)) if mean_v else None,
-    "max_volume_db": float(max_v.group(1)) if max_v else None,
-    "file_size_mb": round(os.path.getsize(final_mp4) / 1e6, 2),
-    "description_bytes": len(description.encode("utf-8")),
-    "sections": {sid: timing["sections"][sid]["target"] for sid in timing["sections"]},
+d = dur_of(final)
+pr = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", final],
+                    capture_output=True, text=True, check=True)
+p = json.loads(pr.stdout)
+vol = subprocess.run(["ffmpeg", "-hide_banner", "-i", final, "-af", "volumedetect", "-f", "null", "-"],
+                     capture_output=True, text=True)
+mv = re.search(r"mean_volume: ([-\d.]+) dB", vol.stderr)
+xv = re.search(r"max_volume: ([-\d.]+) dB", vol.stderr)
+M = {
+    "duration_minutes": round(d / 60, 2),
+    "within_9_34_min": bool(540 <= d <= 2040),
+    "video": [{k: s.get(k) for k in ("codec_name", "width", "height", "r_frame_rate")} for s in p["streams"] if s["codec_type"] == "video"],
+    "audio": [{k: s.get(k) for k in ("codec_name", "sample_rate", "channels")} for s in p["streams"] if s["codec_type"] == "audio"],
+    "mean_volume_db": float(mv.group(1)) if mv else None,
+    "max_volume_db": float(xv.group(1)) if xv else None,
+    "size_mb": round(os.path.getsize(final) / 1e6, 2),
+    "description_bytes": len(desc.encode("utf-8")),
 }
-with open(os.path.join(OUT, "qa_metrics.json"), "w", encoding="utf-8") as f:
-    json.dump(metrics, f, ensure_ascii=False, indent=2)
-print(json.dumps(metrics, ensure_ascii=False, indent=2), flush=True)
-print("DONE", final_mp4, flush=True)
+json.dump(M, open("out/qa_metrics.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+print(json.dumps(M, ensure_ascii=False, indent=2), flush=True)
+print("DONE", final, flush=True)
