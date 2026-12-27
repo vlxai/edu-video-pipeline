@@ -32,6 +32,7 @@ class Thumbnail(Scene):
         notch = RoundedRectangle(width=1.25, height=0.16, corner_radius=0.08, fill_color=MUTED, fill_opacity=0.75, stroke_width=0)
         notch.move_to([-4.35, 2.62, 0])
 
+        self.add(phone, notch)
         cards = []
         ys = [1.45, 0.0, -1.45]
         for i, y in enumerate(ys):
@@ -47,9 +48,6 @@ class Thumbnail(Scene):
             bar2 = RoundedRectangle(width=1.05, height=0.1, corner_radius=0.05, fill_color=WHITE if active else MUTED,
                                     fill_opacity=0.75 if active else 0.45, stroke_width=0).move_to([-5.02, y - 0.14, 0])
             self.add(card, bar1, bar2)
-        self.add(phone, notch)
-        # redraw cards above phone body
-        self.bring_to_front(*cards)
 
         # left/right accent dots around phone
         for pos, col in [([-2.0, 2.45, 0], CYAN), ([-2.15, -2.35, 0], ACCENT), ([-6.45, 2.05, 0], ACCENT)]:
