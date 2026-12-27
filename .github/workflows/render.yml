@@ -30,7 +30,9 @@ jobs:
         run: pip install manim edge-tts pillow
 
       - name: Build video
-        run: python scripts/build.py
+        run: |
+          python scripts/patch_scene.py
+          python scripts/build.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
