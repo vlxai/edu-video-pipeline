@@ -27,7 +27,13 @@ jobs:
           fc-list | grep -i "Arabic" | head -n 10
 
       - name: Install Python packages
-        run: pip install manim edge-tts pillow
+        run: pip install manim edge-tts pillow numpy piper-tts
+
+      - name: Download Piper Arabic voice (open-licensed)
+        run: |
+          mkdir -p models
+          curl -L --fail -o models/ar_JO-kareem-medium.onnx https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx
+          curl -L --fail -o models/ar_JO-kareem-medium.onnx.json https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx.json
 
       - name: Build video
         run: |
