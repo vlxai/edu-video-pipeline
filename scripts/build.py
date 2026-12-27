@@ -37,7 +37,7 @@ def tts_beat(tag, text, voice=None):
         if os.path.exists(p):
             os.remove(p)
     v = voice or VOICE
-    run(["edge-tts", "--voice", V, f"--rate={RATE}", f"--pitch={PITCH}", "--text", text,
+    run(["edge-tts", "--voice", v, f"--rate={RATE}", f"--pitch={PITCH}", "--text", text,
          "--write-media", mp3, "--write-subtitles", srt])
     if not (os.path.exists(mp3) and os.path.getsize(mp3) > 800):
         raise RuntimeError("tts empty " + tag)
