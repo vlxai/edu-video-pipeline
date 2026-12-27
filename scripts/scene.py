@@ -1,13 +1,18 @@
 import json
 import os
+import re
 
 import numpy as np
 from manim import *
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-with open(os.path.join(ROOT, "content", "recommendation-algorithms.json"), encoding="utf-8") as f:
-    CONTENT = json.load(f)
+sys_path = os.path.join(ROOT, "scripts")
+import sys
+if sys_path not in sys.path:
+    sys.path.insert(0, sys_path)
+from load_content import load_content
+CONTENT = load_content()
 with open(os.path.join(ROOT, "out", "timing.json"), encoding="utf-8") as f:
     TIMING = json.load(f)
 
@@ -25,8 +30,29 @@ CENTER = np.array([0.0, -0.25, 0.0])
 TOTAL_SECTIONS = len(CONTENT["sections"])
 
 
-def T(txt, size=30, color=WHITE, weight="NORMAL"):
-    return Text(txt, font=FONT, font_size=size, color=color, weight=weight, line_spacing=1.22)
+def ar_digits(x):
+    return str(x).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
+
+
+def localize(txt):
+    txt = str(txt)
+    if re.search(r"[A-Za-z]", txt):
+        return txt
+    return ar_digits(txt)
+
+
+def T(txt, size=30, color=WHITE, weight="NORMAL", convert=True):
+    if convert:
+        txt = localize(txt)
+    mob = Text(txt, font=FONT, font_size=size, color=color, weight=weight, line_spacing=1.22)
+    mob.set_z_index(10)
+    return mob
+
+
+def M(txt, size=28, color=WHITE, weight="BOLD"):
+    mob = Text(str(txt), font=FONT, font_size=size, color=color, weight=weight, line_spacing=1.22)
+    mob.set_z_index(10)
+    return mob
 
 
 def fit(mob, maxw=11.2, maxh=4.4):
@@ -113,7 +139,6 @@ def build_signals(s):
             dash_length=0.09,
         )
         line.set_z_index(-2)
-        pair.set_z_index(1)
         pairs.append(VGroup(line, pair))
 
     stages = [[center]]
@@ -136,14 +161,24 @@ def build_compare(s):
     right = s.get("right", {})
     cards = []
     for item, x in ((left, -2.9), (right, 2.9)):
-        title = fit(T(item.get("title", ""), 32, ACCENT, "BOLD"), 3.8)
-        lines = [fit(T(l, 26, WHITE), 3.9) for l in item.get("lines", [])]
-        body = VGroup(title, *lines).arrange(DOWN, buff=0.3)
+        title = T(item.get("title", ""), 30, ACCENT, "BOLD")
+        title.move_to(CENTER + np.array([x, 1.15, 0.0]))
+        line_objs = []
+        for l in item.get("lines", []):
+            lead, _, nums = l.partition(":")
+            nums = nums.strip()
+            lab = T((lead + ":").strip(), 24, MUTED)
+            val = T(nums, 25, WHITE)
+            vg = VGroup(lab, val).arrange(DOWN, buff=0.22)
+            vg.move_to(CENTER + np.array([x, 0.25, 0.0]))
+            line_objs.extend([lab, val])
         box = panel(4.6, 2.9, PANEL, CYAN, 2)
-        body.move_to(box.get_center())
-        card = VGroup(box, body)
-        card.move_to(CENTER + np.array([x, 0.35, 0.0]))
-        cards.append(card)
+        box.move_to(CENTER + np.array([x, 0.35, 0.0]))
+        cards.append((box, title, *line_objs))
+    flat_cards = []
+    for c in cards:
+        flat_cards.extend(list(c))
+    cards = flat_cards
     result_txt = s.get("result")
     result = None
     stages = [cards]
@@ -177,7 +212,7 @@ def build_matrix(s):
     all_rects = []
     fills_by_row = []
     for i, c in enumerate(cols):
-        lab = T(c, 24, MUTED)
+        lab = T(ar_digits(c), 24, MUTED)
         lab.move_to(CENTER + np.array([x_positions[i], y_positions[0] + 0.8, 0.0]))
         labels.append(lab)
     for j, row in enumerate(rows):
@@ -238,7 +273,7 @@ def build_vectors(s):
         for i, v in enumerate(vals):
             box = panel(1.32, 0.82, PANEL2, CYAN, 1.6, 0.15)
             box.move_to(CENTER + np.array([start_x - i * 1.5, 1.0 - idx * 1.55, 0.0]))
-            val = T(str(v), 28, WHITE, "BOLD")
+            val = T(ar_digits(v), 28, WHITE, "BOLD")
             val.move_to(box.get_center())
             boxes.append(VGroup(box, val))
         group = VGroup(label, *boxes)
@@ -321,7 +356,7 @@ def build_bars(s):
         val = p.get("value", 0)
         mx = p.get("max", 100) or 100
         unit = p.get("unit", "")
-        value_txt = T(f"{val}{(' ' + unit) if unit else ''}", 24, ACCENT, "BOLD")
+        value_txt = T(f"{ar_digits(val)}{(' ' + unit) if unit else ''}", 24, ACCENT, "BOLD")
         value_txt.move_to(CENTER + np.array([-4.6, y + 0.5, 0.0]))
         track = RoundedRectangle(
             width=10.4, height=0.5, corner_radius=0.12,
@@ -354,13 +389,20 @@ def build_bars(s):
 def build_formula(s):
     expr = fit(T(s.get("expression", ""), 42, ACCENT, "BOLD"), 11.2)
     expr.move_to(CENTER + UP * 0.95)
-    example = fit(T(s.get("example", ""), 34, WHITE), 11.0)
-    example.move_to(CENTER + DOWN * 0.45)
-    ex_box = panel(max(6.0, example.width + 0.9), 1.15, PANEL, CYAN, 1.6, 0.18)
-    ex_box.move_to(example.get_center())
-    ex_group = VGroup(ex_box, example)
-    stages = [[expr], [ex_group]]
-    all_mobs = [expr, ex_group]
+    raw = s.get("example", "")
+    parts = raw.split("مقابل")
+    if len(parts) == 2:
+        e1 = M(parts[0].strip(), 32, WHITE, "BOLD")
+        mid = T("مقابل", 26, MUTED)
+        e2 = M(parts[1].strip(), 32, WHITE, "BOLD")
+        row = VGroup(e2, mid, e1).arrange(RIGHT, buff=0.38)
+    else:
+        row = M(raw, 30, WHITE, "BOLD")
+    row.move_to(CENTER + DOWN * 0.45)
+    ex_box = panel(max(6.0, row.width + 0.9), 1.15, PANEL, CYAN, 1.6, 0.18)
+    ex_box.move_to(row.get_center())
+    stages = [[expr], [ex_box, row]]
+    all_mobs = [expr, ex_box, row]
     note_txt = s.get("note")
     if note_txt:
         note = fit(T(note_txt, 22, MUTED), 10.5)
@@ -448,6 +490,111 @@ def build_controls(s):
     return stages, phone, all_mobs
 
 
+def build_worked(s):
+    step = int(s.get("step", 1))
+    stages = []
+    all_mobs = []
+    key = None
+    if step == 1:
+        title = T(s.get("user", ""), 34, ACCENT, "BOLD")
+        title.move_to(CENTER + UP * 1.95)
+        stages.append([title]); all_mobs.append(title)
+        xs = [3.55, 0.0, -3.55]
+        cols = [GREEN, GREEN, RED]
+        for i, item in enumerate(s.get("watched", [])[:3]):
+            num, state = item[0], item[1]
+            card = panel(3.0, 1.75, PANEL, cols[i], 2.2, 0.22)
+            card.move_to(CENTER + np.array([xs[i], 0.15, 0.0]))
+            n = T("الفيديو " + num, 26, WHITE, "BOLD")
+            n.move_to(card.get_center() + UP * 0.28)
+            st = T(state, 24, cols[i], "BOLD")
+            st.move_to(card.get_center() + DOWN * 0.35)
+            grp = VGroup(card, n, st)
+            stages.append([grp]); all_mobs.append(grp)
+            key = grp
+    elif step == 2:
+        heading = T("من يشبه ليلى؟", 34, ACCENT, "BOLD")
+        heading.move_to(CENTER + UP * 2.05)
+        base = [heading]
+        col_x = [3.15, 2.15, 1.15, 0.15, -0.85, -1.85]
+        for j in range(6):
+            h = T(str(j + 1), 20, MUTED)
+            h.move_to(CENTER + np.array([col_x[j], 1.35, 0.0]))
+            base.append(h)
+        row_y = [0.75, 0.0, -0.75]
+        colors = [ACCENT, GREEN, CYAN]
+        for r, row in enumerate(s.get("rows", [])[:3]):
+            lab = T(row[0], 24, colors[r], "BOLD")
+            lab.move_to(CENTER + np.array([4.6, row_y[r], 0.0]))
+            cells = []
+            for j in range(6):
+                val = row[j + 1] if j + 1 < len(row) else "—"
+                dot = Circle(radius=0.17, stroke_width=2, color=MUTED)
+                if val != "—":
+                    dot.set_fill(colors[r], opacity=0.85); dot.set_stroke(colors[r], width=2)
+                    num = T(val, 16, BG, "BOLD")
+                    num.move_to(dot.get_center())
+                    cells.append(VGroup(dot, num))
+                else:
+                    dot.set_fill(PANEL2, opacity=0.6)
+                    cells.append(dot)
+                cells[-1].move_to(CENTER + np.array([col_x[j], row_y[r], 0.0]))
+            if r == 0:
+                stage = [heading, lab, *base[1:], *cells]
+                stages.append(stage); all_mobs.extend(stage)
+                base = []
+            else:
+                grp = VGroup(lab, *cells)
+                stages.append([grp]); all_mobs.append(grp)
+                key = grp
+        for i, sc in enumerate(s.get("scores", [])[:2]):
+            st = T(sc, 24, GREEN if i == 0 else CYAN, "BOLD")
+            st.move_to(CENTER + np.array([0.6 - i * 0.0, -1.45 - i * 0.55, 0.0]))
+            stages.append([st]); all_mobs.append(st)
+            key = st
+    elif step == 3:
+        heading = T("احسب الدرجة لكل مرشح", 34, ACCENT, "BOLD")
+        heading.move_to(CENTER + UP * 2.0)
+        stages.append([heading]); all_mobs.append(heading)
+        xs = [3.7, 0.0, -3.7]
+        for i, item in enumerate(s.get("items", [])[:3]):
+            num, calc, res = item[0], item[1], item[2]
+            card = panel(3.45, 2.35, PANEL, ACCENT if i == 0 else CYAN, 2.2, 0.22)
+            card.move_to(CENTER + np.array([xs[i], 0.15, 0.0]))
+            t1 = T("الفيديو " + num, 28, WHITE, "BOLD")
+            t1.move_to(card.get_center() + UP * 0.72)
+            t2 = T("تشابه × مشاهدة", 19, MUTED)
+            t2.move_to(card.get_center() + UP * 0.2)
+            t3 = T(calc, 24, CYAN)
+            t3.move_to(card.get_center() + DOWN * 0.3)
+            t4 = T("= " + res, 30, GREEN, "BOLD")
+            t4.move_to(card.get_center() + DOWN * 0.8)
+            grp = VGroup(card, t1, t2, t3, t4)
+            stages.append([grp]); all_mobs.append(grp)
+            key = t4
+    else:
+        heading = T("الترتيب النهائي", 36, ACCENT, "BOLD")
+        heading.move_to(CENTER + UP * 2.0)
+        stages.append([heading]); all_mobs.append(heading)
+        ys = [0.95, -0.15, -1.25]
+        strokes = [ACCENT, CYAN, MUTED]
+        for i, item in enumerate(s.get("ranking", [])[:3]):
+            box = panel(10.8, 0.9, PANEL if i else PANEL2, strokes[i], 2.4, 0.2)
+            box.move_to(CENTER + np.array([0.0, ys[i], 0.0]))
+            txt = T(item, 30, WHITE if i < 2 else MUTED, "BOLD")
+            txt.move_to(box.get_center())
+            grp = VGroup(box, txt)
+            stages.append([grp]); all_mobs.append(grp)
+            key = grp
+    note_txt = s.get("note")
+    if note_txt:
+        note = fit(T(note_txt, 20, MUTED), 10.8)
+        note.move_to(CENTER + DOWN * 3.05)
+        stages.append([note]); all_mobs.append(note)
+        key = key or note
+    return stages, key, all_mobs
+
+
 BUILDERS = {
     "statement": build_statement,
     "bullets": build_bullets,
@@ -460,6 +607,7 @@ BUILDERS = {
     "formula": build_formula,
     "loop": build_loop,
     "controls": build_controls,
+    "worked": build_worked,
 }
 
 
@@ -494,10 +642,28 @@ class BaseArabicScene(Scene):
     def construct(self):
         self.camera.background_color = BG
         self.elapsed = 0.0
+        self.clk = 0.0
         sec = next(s for s in CONTENT["sections"] if s["id"] == self.sid)
         idx = CONTENT["sections"].index(sec) + 1
         timing = TIMING["sections"][self.sid]["beats"]
         target = float(TIMING["sections"][self.sid]["target"])
+
+        # bottom progress bar (always moving)
+        track = Rectangle(width=14.2, height=0.055, fill_color=PANEL2, fill_opacity=1, stroke_width=0)
+        track.move_to([0.0, -3.94, 0.0])
+        pbar = Rectangle(width=0.02, height=0.055, fill_color=ACCENT, fill_opacity=1, stroke_width=0)
+        pbar.move_to([7.1, -3.94, 0.0])
+        pbar.set_z_index(20)
+
+        def upd_bar(m, dt):
+            self.clk += dt
+            frac = min(1.0, max(0.0, self.clk / max(0.1, target)))
+            w = max(0.02, 14.2 * frac)
+            m.set_width(w, stretch=True)
+            m.move_to([7.1 - w / 2, -3.94, 0.0])
+
+        pbar.add_updater(upd_bar)
+        self.add(track, pbar)
 
         header = make_header(sec, idx)
         self.play(FadeIn(header, shift=DOWN * 0.15), run_time=0.55)
@@ -510,25 +676,23 @@ class BaseArabicScene(Scene):
             stages, key, all_mobs = make_screen(beat["screen"])
             n = len(stages)
             for si, stage_mobs in enumerate(stages):
-                if n <= 1:
-                    frac = 0.0
-                else:
-                    frac = (si / (n - 1)) * 0.78
-                stage_t = start + frac * max(0.0, end - start - 0.55)
+                frac = 0.0 if n <= 1 else (si / (n - 1)) * 0.78
+                stage_t = start + frac * max(0.0, end - start - 0.25)
                 self.wait_until(stage_t)
                 anims = [FadeIn(m, shift=UP * 0.16) for m in stage_mobs]
-                rt = 0.65
+                rt = 0.6
                 self.play(*anims, run_time=rt)
                 self.elapsed += rt
-            pulse_t = start + 0.86 * max(0.0, end - start - 0.55)
-            if key is not None and pulse_t + 0.55 <= end - 0.42:
-                self.wait_until(pulse_t)
-                self.play(Indicate(key, color=ACCENT, scale_factor=1.045), run_time=0.55)
-                self.elapsed += 0.55
-            self.wait_until(max(self.elapsed, end - 0.38))
-            self.play(*[FadeOut(m) for m in all_mobs], run_time=0.38)
-            self.elapsed += 0.38
-            self.wait_until(end)
+            # keep motion going every ~4 seconds
+            next_p = self.elapsed + 4.0
+            while next_p < end - 0.15 and key is not None:
+                self.wait_until(next_p)
+                self.play(Indicate(key, color=ACCENT, scale_factor=1.025), run_time=0.4)
+                self.elapsed += 0.4
+                next_p = self.elapsed + 4.0
+            self.wait_until(end + 0.02)
+            self.play(*[FadeOut(m) for m in all_mobs], run_time=0.24)
+            self.elapsed += 0.24
 
         self.wait_until(target)
 
@@ -566,4 +730,8 @@ class S7(BaseArabicScene):
 
 
 class S8(BaseArabicScene):
+    sid = "sx"
+
+
+class S9(BaseArabicScene):
     sid = "s8"
