@@ -1,16 +1,23 @@
-import glob, json, math, os, re, shutil, subprocess, sys, time
+import glob, json, math, os, re, shutil, subprocess, sys, time, wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
-with open("content/recommendation-algorithms.json", encoding="utf-8") as f:
-    C = json.load(f)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from load_content import load_content
+C = load_content()
 
 OUT, AUD, SEC = "out", "out/audio", "out/sections"
+for d in (OUT, "media"):
+    if os.path.isdir(d):
+        shutil.rmtree(d)
 os.makedirs(AUD, exist_ok=True)
 os.makedirs(SEC, exist_ok=True)
-shutil.rmtree("media", ignore_errors=True)
 
-VOICE, RATE, LEAD, TAIL, FPS, W, H = "ar-IQ-BasselNeural", "-8%", 0.55, 0.35, 30, 1920, 1080
+VOICES = ["ar-SA-HamedNeural", "ar-EG-ShakirNeural", "ar-IQ-BasselNeural"]
+VOICE = None
+RATE, PITCH = "-4%", "+0Hz"
+LEAD, GAP, TAIL, FPS, W, H = 0.55, 0.30, 0.35, 30, 1920, 1080
+SR = 48000
 
 
 def run(cmd):
@@ -24,24 +31,22 @@ def dur_of(p):
     return float(r.stdout.strip())
 
 
-def tts(sid, text):
-    mp3, srt = f"{AUD}/{sid}.mp3", f"{AUD}/{sid}.srt"
-    for k in range(3):
-        try:
-            for p in (mp3, srt):
-                if os.path.exists(p):
-                    os.remove(p)
-            run(["edge-tts", "--voice", VOICE, f"--rate={RATE}", "--text", text,
-                 "--write-media", mp3, "--write-subtitles", srt])
-            if os.path.exists(mp3) and os.path.getsize(mp3) > 1000:
-                return mp3, srt
-        except Exception as e:
-            print("tts retry", sid, e, flush=True)
-            time.sleep(3 * (k + 1))
-    raise RuntimeError("tts failed " + sid)
+def tts_beat(tag, text, voice=None):
+    mp3, srt = f"{AUD}/{tag}.mp3", f"{AUD}/{tag}.srt"
+    for p in (mp3, srt):
+        if os.path.exists(p):
+            os.remove(p)
+    v = voice or VOICE
+    run(["edge-tts", "--voice", V, f"--rate={RATE}", f"--pitch={PITCH}", "--text", text,
+         "--write-media", mp3, "--write-subtitles", srt])
+    if not (os.path.exists(mp3) and os.path.getsize(mp3) > 800):
+        raise RuntimeError("tts empty " + tag)
+    return mp3, srt
 
 
 def srt_items(path):
+    if not os.path.exists(path):
+        return []
     raw = open(path, encoding="utf-8-sig").read().strip()
     out = []
     for b in re.split(r"\n\s*\n", raw):
@@ -66,30 +71,90 @@ def mmss(x):
     return f"{x//60}:{x%60:02d}"
 
 
-# 1) TTS + timing
+def wav_bytes_to_pcm(path):
+    with wave.open(path, "rb") as w:
+        assert w.getframerate() == SR and w.getnchannels() == 2 and w.getsampwidth() == 2, (w.getframerate(), w.getnchannels(), w.getsampwidth())
+        return w.readframes(w.getnframes())
+
+
+# 1) TTS per beat + per-section audio assembly
 T = {"sections": {}}
-off = 0.0
+offset = 0.0
 subs = []
-print("=== TTS ===", flush=True)
+print("=== TTS per beat ===", flush=True)
 for sec in C["sections"]:
     sid = sec["id"]
-    text = " ".join(b["narration"] for b in sec["beats"])
-    mp3, srt = tts(sid, text)
-    d = dur_of(mp3)
-    target = math.ceil((LEAD + d + TAIL) * FPS) / FPS
-    words = [max(1, len(b["narration"].split())) for b in sec["beats"]]
-    tot, cum, beats = sum(words), 0, []
-    for w in words:
-        a = LEAD + d * cum / tot
-        cum += w
-        beats.append({"start": round(a, 3), "end": round(LEAD + d * cum / tot, 3)})
-    T["sections"][sid] = {"audio": mp3, "duration": round(d, 3), "target": round(target, 4),
-                          "offset": round(off, 4), "beats": beats}
-    if os.path.exists(srt):
-        subs += [(a + LEAD + off, b + LEAD + off, txt) for a, b, txt in srt_items(srt)]
-    off += target
-    print(f"{sid}: audio={d:.2f} target={target:.2f} words={tot} offset={off:.2f}", flush=True)
-T["total_duration"] = round(off, 3)
+    pcm_parts = []
+    beat_times = []
+    # initial lead silence
+    lead_bytes = b"\x00" * int(round(LEAD * SR)) * 4
+    pcm_parts.append(lead_bytes)
+    cursor = LEAD
+    for bi, beat in enumerate(sec["beats"]):
+        tag = f"{sid}_{bi}"
+        text = beat["narration"]
+        mp3 = srt = None
+        last_err = None
+        for attempt in range(3):
+            try:
+                if VOICE is None:
+                    for cand in VOICES:
+                        try:
+                            mp3, srt = tts_beat(tag, text, cand)
+                            VOICE = cand
+                            print("VOICE chosen:", VOICE, flush=True)
+                            break
+                        except Exception as e:
+                            last_err = e
+                            print("voice failed", cand, e, flush=True)
+                    if mp3 is None:
+                        raise RuntimeError("no voice works")
+                else:
+                    mp3, srt = tts_beat(tag, text)
+                break
+            except Exception as e:
+                last_err = e
+                print(f"TTS {tag} attempt {attempt+1} failed: {e}", flush=True)
+                time.sleep(2 * (attempt + 1))
+        if mp3 is None:
+            raise RuntimeError(f"TTS failed {tag}: {last_err}")
+        wav = f"{AUD}/{tag}.wav"
+        run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", mp3, "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", wav])
+        pcm = wav_bytes_to_pcm(wav)
+        dur = len(pcm) / 4.0 / SR
+        beat_times.append({"start": round(cursor, 3), "end": round(cursor + dur, 3)})
+        pcm_parts.append(pcm)
+        cursor += dur
+        if bi < len(sec["beats"]) - 1:
+            pcm_parts.append(b"\x00" * int(round(GAP * SR)) * 4)
+            cursor += GAP
+        else:
+            pcm_parts.append(b"\x00" * int(round(TAIL * SR)) * 4)
+            cursor += TAIL
+        for a, b, txt in srt_items(srt):
+            subs.append((a + offset + beat_times[-1]["start"], b + offset + beat_times[-1]["start"], txt))
+    target = math.ceil(cursor * FPS) / FPS
+    total_samples = int(round(target * SR))
+    raw = b"".join(pcm_parts)
+    have = len(raw) // 4
+    if have < total_samples:
+        raw += b"\x00" * ((total_samples - have) * 4)
+    elif have > total_samples:
+        raw = raw[: total_samples * 4]
+    wav_all = f"{AUD}/{sid}_full.wav"
+    with wave.open(wav_all, "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR)
+        w.writeframes(raw)
+    m4a = f"{AUD}/{sid}_full.m4a"
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", wav_all,
+         "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-t", f"{target}",
+         "-ar", str(SR), "-ac", "2", "-c:a", "aac", "-b:a", "192k", m4a])
+    T["sections"][sid] = {"audio": m4a, "duration": round(cursor, 3), "target": round(target, 4),
+                          "offset": round(offset, 4), "beats": beat_times}
+    offset += target
+    print(f"{sid}: {len(sec['beats'])} beats, dur={cursor:.2f}, target={target:.2f}, offset={offset:.2f}", flush=True)
+
+T["total_duration"] = round(offset, 3)
 json.dump(T, open("out/timing.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 
 # 2) Manim scenes
@@ -105,19 +170,15 @@ for i, sec in enumerate(C["sections"]):
     shutil.copy2(max(files, key=os.path.getmtime), f"{SEC}/{sid}_video.mp4")
     print("rendered", sid, flush=True)
 
-# 3) audio pad + loudnorm, mux per section, concat
+# 3) mux per section + concat
 print("=== MUX ===", flush=True)
 parts = []
 for sec in C["sections"]:
     sid = sec["id"]
     target = T["sections"][sid]["target"]
-    padded = f"{AUD}/{sid}_pad.m4a"
-    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", f"{AUD}/{sid}.mp3",
-         "-af", f"adelay={int(LEAD*1000)}:all=1,loudnorm=I=-16:TP=-1.5:LRA=11,apad=whole_dur={target}",
-         "-t", f"{target}", "-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k", padded])
     muxed = f"{SEC}/{sid}.mp4"
     run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", f"{SEC}/{sid}_video.mp4",
-         "-i", padded, "-c:v", "copy", "-c:a", "copy", "-shortest", muxed])
+         "-i", f"{AUD}/{sid}_full.m4a", "-c:v", "copy", "-c:a", "copy", "-shortest", muxed])
     parts.append(muxed)
 with open("out/concat.txt", "w") as f:
     for p in parts:
@@ -166,13 +227,18 @@ vol = subprocess.run(["ffmpeg", "-hide_banner", "-i", final, "-af", "volumedetec
                      capture_output=True, text=True)
 mv = re.search(r"mean_volume: ([-\d.]+) dB", vol.stderr)
 xv = re.search(r"max_volume: ([-\d.]+) dB", vol.stderr)
+ln = subprocess.run(["ffmpeg", "-hide_banner", "-i", final, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
+                    capture_output=True, text=True)
+im = re.search(r'"input_i"\s*:\s*"([-\d.]+)"', ln.stderr)
 M = {
+    "voice": VOICE, "rate": RATE, "pitch": PITCH,
     "duration_minutes": round(d / 60, 2),
     "within_9_34_min": bool(540 <= d <= 2040),
     "video": [{k: s.get(k) for k in ("codec_name", "width", "height", "r_frame_rate")} for s in p["streams"] if s["codec_type"] == "video"],
     "audio": [{k: s.get(k) for k in ("codec_name", "sample_rate", "channels")} for s in p["streams"] if s["codec_type"] == "audio"],
     "mean_volume_db": float(mv.group(1)) if mv else None,
     "max_volume_db": float(xv.group(1)) if xv else None,
+    "integrated_lufs": float(im.group(1)) if im else None,
     "size_mb": round(os.path.getsize(final) / 1e6, 2),
     "description_bytes": len(desc.encode("utf-8")),
 }
