@@ -10,8 +10,8 @@ s = s.replace(
     'mob = Text(str(txt), font=FONT, font_size=size, color=color, weight=weight, line_spacing=1.22)',
     'mob = MarkupText(str(txt).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), font=FONT, font_size=size, color=color, weight=weight, line_spacing=1.22)')
 s = s.replace(
-    "        label.move_to(box.get_right() + LEFT * 1.65)",
-    "        label.align_to(box.get_right() + LEFT * 0.35, RIGHT)")
+    "        count.move_to(box.get_left() + RIGHT * 1.35)\n        label.move_to(box.get_right() + LEFT * 1.65)\n        if count.width + label.width > box.width - 0.5:\n            label.scale(0.85)\n            count.scale(0.9)",
+    "        count.move_to(box.get_left() + RIGHT * 1.35)\n        if label.width > box.width * 0.48:\n            label.scale(box.width * 0.48 / label.width)\n        label.move_to(box.get_center() + RIGHT * (box.width / 2 - label.width / 2 - 0.35))\n        if count.width + label.width > box.width - 0.5:\n            label.scale(0.85)\n            count.scale(0.9)\n            label.move_to(box.get_center() + RIGHT * (box.width / 2 - label.width / 2 - 0.35))")
 old_rank = """            txt = T(item, 30, WHITE if i < 2 else MUTED, "BOLD")
             txt.move_to(box.get_center())
             grp = VGroup(box, txt)"""
